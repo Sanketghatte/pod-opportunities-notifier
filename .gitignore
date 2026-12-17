@@ -1,0 +1,8 @@
+.env
+.venv/
+browser_profile/
+logs/
+seen_opportunities.json
+__pycache__/
+*.pyc
+*.tmp
