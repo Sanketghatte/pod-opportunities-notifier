@@ -132,6 +132,27 @@ def _attempt_auto_login(page: Page, settings: Settings) -> None:
     else:
         password_input.press("Enter")
 
+    # Wait for login request & redirect off the login page before main loop checks URL
+    login_wait_deadline = time.monotonic() + 15.0
+    while time.monotonic() < login_wait_deadline:
+        if "?next=" not in page.url and not _is_on_login_page(page):
+            logger.info("Redirected after login to: %s", page.url)
+            return
+        page.wait_for_timeout(300)
+
+    error_banner = page.locator('[role="alert"], .error, .errorlist, [class*="error" i]').first
+    error_text = ""
+    try:
+        if error_banner.is_visible(timeout=300):
+            error_text = " ".join(error_banner.inner_text(timeout=500).split())
+    except PlaywrightError:
+        pass
+    raise SessionExpiredError(
+        f"Pod.ai login did not redirect (still on {page.url}"
+        + (f"; message={error_text!r}" if error_text else "")
+        + "). Verify POD_EMAIL / POD_PASSWORD."
+    )
+
 
 def _extract_results(payload: Any) -> list[dict[str, Any]]:
     """Validate and return the `results` list from the API JSON payload."""
