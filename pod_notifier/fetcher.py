@@ -35,6 +35,11 @@ def _launch_persistent_context(playwright: Any, settings: Settings, headless: bo
     kwargs: dict[str, Any] = {
         "headless": headless,
         "viewport": {"width": 1280, "height": 800},
+        "user_agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "args": ["--disable-blink-features=AutomationControlled"],
     }
     if settings.browser_channel:
         kwargs["channel"] = settings.browser_channel
@@ -46,8 +51,7 @@ def _is_on_login_page(page: Page) -> bool:
     if "?next=" in page.url:
         return True
     try:
-        login_btn = page.get_by_role("button", name="Log in to the Account")
-        return login_btn.is_visible(timeout=300)
+        return page.get_by_text("Log in to the Account", exact=False).first.is_visible(timeout=300)
     except PlaywrightError:
         return False
 
@@ -67,13 +71,45 @@ def _dismiss_cookie_banner(page: Page) -> None:
 def _attempt_auto_login(page: Page, settings: Settings) -> None:
     """Fill and submit the Pod.ai login drawer using optional credentials."""
     logger.info("Attempting automatic sign-in with POD_EMAIL...")
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except PlaywrightError:
+        pass
+
+    logger.info("Login page state: url=%s title=%s", page.url, page.title())
+    _dismiss_cookie_banner(page)
+
     email_input = page.locator(
-        'input[type="email"], input[name*="email" i], input[placeholder*="Email" i]'
+        'input[type="email"], input[name*="email" i], input[placeholder*="Email" i], input[id*="email" i]'
     ).first
-    if not email_input.is_visible(timeout=800):
-        _dismiss_cookie_banner(page)
-        page.get_by_role("button", name="Log in to the Account").click()
-        email_input.wait_for(state="visible", timeout=5000)
+    login_trigger = page.get_by_text("Log in to the Account", exact=False).first
+
+    wait_deadline = time.monotonic() + 15.0
+    while time.monotonic() < wait_deadline:
+        try:
+            if email_input.is_visible(timeout=200):
+                break
+        except PlaywrightError:
+            pass
+        try:
+            if login_trigger.is_visible(timeout=200):
+                _dismiss_cookie_banner(page)
+                login_trigger.click()
+                email_input.wait_for(state="visible", timeout=5000)
+                break
+        except PlaywrightError:
+            pass
+        page.wait_for_timeout(300)
+
+    if not email_input.is_visible(timeout=500):
+        body_snippet = ""
+        try:
+            body_snippet = " ".join(page.locator("body").inner_text(timeout=2000).split())[:400]
+        except PlaywrightError:
+            pass
+        raise RuntimeError(
+            f"Could not find Pod.ai login form on {page.url} (title={page.title()!r}, body={body_snippet!r})"
+        )
 
     email_input.fill(settings.pod_email)
     password_input = page.locator(
@@ -88,7 +124,13 @@ def _attempt_auto_login(page: Page, settings: Settings) -> None:
     except PlaywrightError:
         pass
 
-    page.get_by_role("button", name="Log in", exact=True).click()
+    submit_btn = page.locator('button:has-text("Log in"), input[type="submit"]').filter(
+        has_not_text="Account"
+    ).first
+    if submit_btn.is_visible(timeout=1000):
+        submit_btn.click()
+    else:
+        password_input.press("Enter")
 
 
 def _extract_results(payload: Any) -> list[dict[str, Any]]:
